@@ -112,7 +112,7 @@ _HARDWARE = re.compile(
 _WORK = re.compile(
     r"\bbugs?\b|\bfix(?:es|ed)?\b|\brepair|\bpatch|\bfindings?\b|\bwarnings?\b|\berrors?\b|\bissues?\b|\bproblems?\b"
     r"|\bcheck|\breview\b|\bdiff\b|\bchanges?\b|\blines?\b|\bfiles?\b|\bcode\b|\bdraw(?:ing)?\b|\bresults?\b"
-    r"|\bcompile|\bwrong\b", re.I)
+    r"|\bcompile|\bwrong\b|\breports?\b|\be-?mail", re.I)
 # A follow-up is made only of words like these. One other word ("weather", "poem") and it is a new subject.
 _FOLLOW_UP_WORDS = frozenset("""
     why how what what's which where when who is isn't are was does doesn't do did can can't could would will should

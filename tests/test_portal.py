@@ -9,6 +9,8 @@ Skipped without fastapi. The tests that run a tool also need that tool
 import io
 import json
 import shutil
+import sys
+import types
 import urllib.error
 import urllib.request
 
@@ -17,6 +19,8 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient      # noqa: E402
 
+import detect                                  # noqa: E402
+import repair                                  # noqa: E402
 from portal import agent, llm                  # noqa: E402
 from portal.app import MAX_FILE_BYTES, app     # noqa: E402
 
@@ -46,14 +50,44 @@ def no_model(monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "DETECTOR", tmp_path / "no_detector")
 
 
-def fake_detector(monkeypatch, bug_type):
-    """A detector that finds this bug type (or "none") in any file, 90% sure."""
+def detector_verdict(bug_type):
+    """What detect/model.py's detect_bugs says when it finds this bug type (or "none"), 90% sure."""
     labels = ["none", "blocking_in_seq", "missing_default", "width_off_by_one",       # detect/model.py LABELS
               "inverted_condition", "reset_polarity", "wrong_operator"]
     probs = {label: 0.9 if label == bug_type else round(0.1 / 6, 4) for label in labels}
-    verdict = {"label": "clean" if bug_type == "none" else "buggy", "bug_type": bug_type, "confidence": 0.9,
-               "probs": probs, "window_lines": (1, 9)}
+    return {"label": "clean" if bug_type == "none" else "buggy", "bug_type": bug_type, "confidence": 0.9,
+            "probs": probs, "window_lines": (1, 9)}
+
+
+def fake_detector(monkeypatch, bug_type):
+    """A detector that finds this bug type (or "none") in any file, 90% sure."""
+    verdict = detector_verdict(bug_type)
     monkeypatch.setattr(agent, "run_detector", lambda code: (verdict, ""))
+
+
+def installed(monkeypatch, tmp_path, package, **functions):
+    """
+    Weights in place and a stand-in for package/model.py (the real one needs PyTorch) with these
+    functions. Nothing is loaded yet.
+    """
+    setting, cache, weights = {"detect": ("DETECTOR", "_detector", "detector.pt"),
+                               "repair": ("ADAPTER", "_model", "adapter_config.json")}[package.__name__]
+    folder = tmp_path / package.__name__
+    folder.mkdir()
+    (folder / weights).write_text("{}")
+    monkeypatch.setattr(agent, setting, folder)
+    monkeypatch.setattr(agent, cache, None)
+    fake = types.ModuleType(package.__name__ + ".model")
+    vars(fake).update(functions)
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    monkeypatch.setattr(package, "model", fake, raising=False)
+
+
+def raises(error):
+    """A loader that fails the way loading a model does, e.g. offline when Hugging Face cannot be reached."""
+    def load(*args, **kwargs):
+        raise error
+    return load
 
 
 def ask(question, code=BUGGY, name="counter.v"):
@@ -148,6 +182,35 @@ def test_a_missing_repair_model_is_said_plainly(monkeypatch, tmp_path):
     assert result["fixed"] is False and "not installed" in result["reason"]
 
 
+def test_a_detector_that_fails_to_load_is_said_plainly_instead_of_failing(monkeypatch, tmp_path):
+    installed(monkeypatch, tmp_path, detect, load_detector=raises(OSError("huggingface.co could not be reached")))
+    result = agent.run_tool("detect_bugs", "{}", {"name": "c.v", "code": BUGGY}, {})
+    assert result["ran"] is False and "could not run" in result["reason"] and "OSError" in result["reason"]
+
+    monkeypatch.setenv("PATH", str(tmp_path))                     # the linter's answer does not matter here
+    response = ask("Can you detect any bugs in my Verilog RTL design?")
+    assert response.status_code == 200 and result["reason"] in response.json()["reply"]
+
+
+def test_a_repair_model_that_fails_to_load_is_said_plainly_instead_of_failing(monkeypatch, tmp_path):
+    installed(monkeypatch, tmp_path, repair, load=raises(RuntimeError("not enough memory")))
+    patch, reason = agent.repair(BUGGY, "blocking_in_seq")
+    assert patch is None and "could not run" in reason and "RuntimeError" in reason
+
+    fake_detector(monkeypatch, "blocking_in_seq")
+    response = ask("Can you explain this bug and fix it?")
+    assert response.status_code == 200 and reason in response.json()["reply"]
+    assert response.json()["tools"] == ["detect_bugs", "repair_rtl"] and response.json()["repair"] is None
+
+
+def test_the_detector_is_loaded_once_and_kept(monkeypatch, tmp_path):
+    loads, verdict = [], detector_verdict("blocking_in_seq")
+    installed(monkeypatch, tmp_path, detect, load_detector=lambda folder: (loads.append(folder), ("model", "tok"))[1],
+              detect_bugs=lambda model, tok, code: verdict)
+    assert agent.run_detector(BUGGY) == agent.run_detector(FIXED) == (verdict, "")
+    assert loads == [agent.DETECTOR]
+
+
 @pytest.mark.parametrize("question", ["Can you detect any bugs in my design?", "Can you fix the bug?",
                                       "Can you visualize it as a gate-level schematic?"])
 def test_a_missing_verilog_tool_is_said_plainly_instead_of_failing(monkeypatch, tmp_path, question):
@@ -192,7 +255,8 @@ def test_a_model_gets_the_file_and_the_results_of_the_tools_it_calls(monkeypatch
     assert requests[0].full_url == "https://llm.example/v1/chat/completions"
     assert requests[0].get_header("Authorization") == "Bearer secret-key" and first["model"] == "some-model"
     assert first["stream"] is False and requests[0].get_header("User-agent") == "rtl-doctor-portal"
-    assert [t["function"]["name"] for t in first["tools"]] == ["detect_bugs", "lint_rtl", "render_schematic", "repair_rtl"]
+    assert [t["function"]["name"] for t in first["tools"]] == ["detect_bugs", "lint_rtl", "render_schematic", "repair_rtl",
+                                                                    "draft_report"]
     assert "   7|     else if (en) cnt = cnt + 8'd1;" in first["messages"][1]["content"]     # the numbered file
     tool_result = second["messages"][-1]
     assert tool_result["role"] == "tool" and tool_result["tool_call_id"] == "call_1"

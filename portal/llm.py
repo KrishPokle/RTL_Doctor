@@ -83,6 +83,7 @@ class ChatAPI:
 WANTS_FIX = re.compile(r"\b(fix|repair|patch|correct)", re.I)
 WANTS_SCHEMATIC = re.compile(r"\b(schematic|visuali[sz]e|draw|diagram|gates?|netlist)\b", re.I)
 WANTS_CHECK = re.compile(r"\b(bugs?|lint|check|detect|wrong|errors?|warnings?|review|problems?|issues?)\b", re.I)
+WANTS_REPORT = re.compile(r"\b(reports?|e-?mail)", re.I)
 WANTS_BLOCKS = re.compile(r"\b(blocks?|block[- ]level|rtl[- ]level)\b", re.I)
 
 # the lint checks that point at a bug type the repair model knows
@@ -118,6 +119,11 @@ class StandIn:
         if not tools:
             return _say("Choose a Verilog file first. Then I can check it for bugs, draw its schematic or try a fix.")
 
+        if WANTS_REPORT.search(question):
+            if "draft_report" not in results:
+                return _call("draft_report", summary="RTL Doctor checked this file. The results of each tool "
+                                                      "that ran are listed below.")
+            return _say(self._report_text(results["draft_report"]))
         if WANTS_FIX.search(question):
             if "detect_bugs" not in results:
                 return _call("detect_bugs")             # the detector says which bug type to repair
@@ -187,6 +193,12 @@ class StandIn:
             level = "gate by gate" if result["level"] == "gate" else "as blocks"
             return f"The schematic is drawn {level} in the Schematic tab."
         return f"I could not draw the schematic: {result['reason']}"
+
+    @staticmethod
+    def _report_text(result):
+        if "error" in result:
+            return _sentence(result["error"])
+        return "The report email is drafted in the Report tab. Read it, then press Send to email it to the team."
 
     @staticmethod
     def _repair_text(result):

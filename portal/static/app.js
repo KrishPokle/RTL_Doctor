@@ -15,6 +15,8 @@ const state = {
   messages: [],                 // [{role, content}] as sent to the server
   limits: { file_types: [".v", ".sv"], max_file_bytes: 100000 },
   repair: null,                 // the last repair the server returned
+  detection: null,              // the last bug detector verdict, for the report
+  findings: null,               // the last lint findings, for the report
   zoom: 1,
   busy: false,
 };
@@ -24,8 +26,11 @@ const RAN = {                   // what each tool did, in the user's words
   lint_rtl: "Checked with the linter",
   render_schematic: "Drew the schematic",
   repair_rtl: "Asked the repair model",
+  draft_report: "Drafted the report email",
 };
-const TAB_OF_TOOL = { detect_bugs: "findings", lint_rtl: "findings", render_schematic: "schematic", repair_rtl: "repair" };
+const TAB_OF_TOOL = {
+  detect_bugs: "findings", lint_rtl: "findings", render_schematic: "schematic", repair_rtl: "repair", draft_report: "report",
+};
 const MAX_HISTORY = 40;
 
 // ------------------------------------------------------------------ chat
@@ -72,6 +77,7 @@ async function ask(text) {
     else if (data.tools.includes("lint_rtl")) $("summary-note").textContent = "The linter did not run. The chat says why.";
     if (data.schematic) showSchematic(data.schematic);
     if (data.repair) showRepair(data.repair);
+    if (data.report) showReport(data.report);
     const shown = data.tools.map((tool) => TAB_OF_TOOL[tool]).filter(Boolean).pop();
     if (shown) selectTab(shown);
   } catch (error) {
@@ -123,6 +129,8 @@ async function chooseFile(file) {
 function useFile(name, code, note) {
   state.file = { name, code };
   state.repair = null;
+  state.detection = null;
+  state.findings = null;
   const lines = code.replace(/\r\n?/g, "\n").split("\n");
   $("file-name").textContent = `${name}, ${lines.length} lines`;
   $("choose-file").textContent = "Change file";
@@ -142,6 +150,8 @@ function useFile(name, code, note) {
   $("schematic-empty").hidden = false;
   $("repair-body").hidden = true;
   $("repair-empty").hidden = false;
+  $("report-body").hidden = true;
+  $("report-empty").hidden = false;
   selectTab("findings");
 }
 
@@ -158,6 +168,7 @@ function selectTab(name) {
 const bugName = (type) => (type === "none" ? "no bug" : type.replaceAll("_", " "));
 
 function showDetection(detection) {
+  state.detection = detection;
   // the detector's confidence for every class, most likely first; its answer drawn in the board's green
   const percent = (p) => `${Math.round(100 * p)}%`;
   const chart = [];
@@ -176,6 +187,7 @@ function showDetection(detection) {
 }
 
 function showFindings(findings) {
+  state.findings = findings;
   const rows = $("source").children;
   for (const row of rows) row.className = "";
   for (const f of findings) {
@@ -262,6 +274,79 @@ function showRepair(repair) {
   $("repair-body").hidden = false;
 }
 
+// ------------------------------------------------------------------ report email
+function reportText(summary) {
+  // the model's summary, then the tool results this page holds, as plain text the user can edit
+  const parts = ["Hello,", summary, `File: ${state.file.name}`];
+  const d = state.detection;
+  if (d) {
+    parts.push(`Bug detector (CodeT5+): ${d.label === "clean" ? "no bug" : `a ${bugName(d.bug_type)} bug`}, `
+      + `${Math.round(100 * d.confidence)}% sure (read lines ${d.window_lines[0]} to ${d.window_lines[1]}).`);
+  }
+  if (state.findings) {
+    const lines = state.findings.slice(0, 10).map((f) => `  ${f.line ? `line ${f.line}` : "whole file"}: ${f.code || f.severity} ${f.message}`);
+    parts.push(`Linter (Verilator): ${state.findings.length} finding${state.findings.length === 1 ? "" : "s"}.`
+      + (lines.length ? "\n" + lines.join("\n") : ""));
+  }
+  if (state.repair) {
+    parts.push(`Repair model: a fix for a ${bugName(state.repair.bug_type)} bug that compiles.\n${state.repair.diff.slice(2).join("\n")}`);
+  }
+  parts.push("Sent from RTL Doctor after the user read and confirmed this report.");
+  return parts.join("\n\n");
+}
+
+function showReport(report) {
+  state.reportTo = report.to;
+  $("report-to").replaceChildren(...report.to.map((address) => {
+    const option = el("option", "", address);
+    option.value = address;
+    return option;
+  }));
+  if (!report.to.length) $("report-to").append(el("option", "", "No team addresses: set REPORT_TO in .env"));
+  $("report-subject").value = report.subject;
+  $("report-text").value = reportText(report.summary);
+  $("report-confirm").hidden = true;
+  $("report-send").hidden = false;
+  $("report-send").disabled = !report.can_send;
+  const status = $("report-status");
+  status.className = "report-status";
+  status.textContent = report.can_send ? "" : "Sending is not set up: put REPORT_TO, SMTP_USER and SMTP_PASSWORD in .env. The draft is below.";
+  $("report-empty").hidden = true;
+  $("report-body").hidden = false;
+}
+
+function askToSend() {
+  // the Send step: a person has to confirm, by name of the recipient, before anything leaves
+  $("report-question").textContent = `Send this report to ${$("report-to").value}?`;
+  $("report-send").hidden = true;
+  $("report-confirm").hidden = false;
+}
+
+async function sendReport() {
+  const status = $("report-status");
+  $("report-yes").disabled = true;
+  status.className = "report-status";
+  status.textContent = "Sending";
+  try {
+    const response = await fetch("api/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ to: $("report-to").value, subject: $("report-subject").value, body: $("report-text").value, confirmed: true }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(describeError(data.detail));
+    status.className = "report-status sent";
+    status.textContent = `Sent to ${data.to} at ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+    addMessage("note", `The report was emailed to ${data.to}.`);
+  } catch (error) {
+    status.className = "report-status error";
+    status.textContent = error.message || "The report was not sent.";
+  }
+  $("report-yes").disabled = false;
+  $("report-confirm").hidden = true;
+  $("report-send").hidden = false;
+}
+
 function repairedName() {
   return state.file.name.replace(/(_repaired)?(\.\w+)$/, "_repaired$2");
 }
@@ -294,6 +379,12 @@ $("zoom-fit").addEventListener("click", fitSchematic);
 $("use-repair").addEventListener("click", () => {
   const repair = state.repair;
   useFile(repairedName(), repair.patched, "Now working on the repaired file.");
+});
+$("report-send").addEventListener("click", askToSend);
+$("report-yes").addEventListener("click", sendReport);
+$("report-no").addEventListener("click", () => {
+  $("report-confirm").hidden = true;
+  $("report-send").hidden = false;
 });
 $("download-repair").addEventListener("click", () => {
   const link = el("a");
