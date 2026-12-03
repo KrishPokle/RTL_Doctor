@@ -112,7 +112,9 @@ _HARDWARE = re.compile(
 _WORK = re.compile(
     r"\bbugs?\b|\bfix(?:es|ed)?\b|\brepair|\bpatch|\bfindings?\b|\bwarnings?\b|\berrors?\b|\bissues?\b|\bproblems?\b"
     r"|\bcheck|\breview\b|\bdiff\b|\bchanges?\b|\blines?\b|\bfiles?\b|\bcode\b|\bdraw(?:ing)?\b|\bresults?\b"
-    r"|\bcompile|\bwrong\b|\breports?\b|\be-?mail", re.I)
+    r"|\bcompile|\bwrong\b", re.I)
+# A report or an email is about the work only when there is work: a file, or an answer already given.
+_REPORT = re.compile(r"\breports?\b|\be-?mail\b", re.I)
 # A follow-up is made only of words like these. One other word ("weather", "poem") and it is a new subject.
 _FOLLOW_UP_WORDS = frozenset("""
     why how what what's which where when who is isn't are was does doesn't do did can can't could would will should
@@ -140,6 +142,8 @@ def on_topic(question, context=False):
     instructions catch the rest.
     """
     if _HARDWARE.search(question) or _WORK.search(question):
+        return True
+    if context and _REPORT.search(question):
         return True
     words = re.findall(r"[a-z']+", question.lower())
     return bool(context and 0 < len(words) <= MAX_FOLLOW_UP and _FOLLOW_UP_WORDS.issuperset(words))

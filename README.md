@@ -36,7 +36,7 @@ Everything runs on your own computer. Steps 1 to 4 once, then the notebook from 
 
 3. **Model weights.** Not in the repo (too big). Put the bug detector's `detector.pt` and `run_config.json` in `checkpoints/detect/`, and the repair adapter in `checkpoints/repair/`, or train them: `python -m detect.train`, `python -m repair.train`.
 4. **Data and scores.** `python make_dataset.py`, then `python -m detect.evaluate` and `python -m repair.evaluate` (the repair evaluation takes a while on a CPU). The notebook reads their results from `outputs/`.
-5. **The notebook.** Open `project_final.ipynb` from the repo root and run all cells. It ends by starting the portal at http://127.0.0.1:8000. `python -m portal.app` starts it on its own, and `python -m portal.evaluate` runs the evaluation without the notebook.
+5. **The notebook.** Open `project_final.ipynb` from the repo root and run all cells. It ends by starting the portal at http://127.0.0.1:8000. The portal answers only requests addressed to `127.0.0.1` or `localhost`; to open it through another name, such as Colab's proxy, add that host name to `PORTAL_HOSTS` (comma-separated) in the environment. `python -m portal.app` starts it on its own, and `python -m portal.evaluate` runs the evaluation without the notebook.
 
 To hand in the code as a .zip: `git archive --format=zip -o rtl_doctor.zip HEAD`. It holds only files in git, so no `.env`, data or weights.
 

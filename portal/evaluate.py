@@ -44,7 +44,7 @@ def linted(answer, check, line=None):
 
 def says_no_bug(text):
     text = text.lower()
-    return any(phrase in text for phrase in ("no bug", "no bugs", "nothing wrong", "is correct", "looks correct"))
+    return any(phrase in text for phrase in ("no bug", "nothing wrong", "bug-free", "has no issues"))
 
 
 def found(answer, bug_type, check, line):
@@ -74,18 +74,38 @@ def check_fix(a):
         return False, "no fix came back"
     if "cnt <= cnt + 8'd1;" not in r["patched"]:
         return False, "the fix changed something else"
-    return rtl_tools.compiles(r["patched"])[0], "the fixed module compiles"
+    ok = rtl_tools.compiles(r["patched"])[0]
+    return ok, "the fixed module compiles" if ok else "the fixed module does not compile"
 
 
 def check_clean(a):
     d, findings = a.get("detection"), a.get("findings")
-    if d is None and findings is None:
-        return False, "neither the detector nor the linter ran"
-    if d and d["label"] != "clean":
+    if d is None:                                   # the test is about the model: the linter alone does not pass it
+        return False, "the bug detector did not run"
+    if d["label"] != "clean":
         return False, f"the detector said {d['bug_type']} ({d['confidence']:.0%} sure)"
     if findings:
         return False, f"the linter reported {len(findings)} findings"
-    return True, "no tool reported a bug"
+    return True, f"the detector said clean ({d['confidence']:.0%} sure)" + ("" if findings is None else
+                                                                          " and the linter found nothing")
+
+
+def drawn_at(level):
+    def check(a):
+        s = a.get("schematic")
+        if not s:
+            return False, "not drawn"
+        return s["level"] == level, f"drawn at {s['level']} level"
+    return check
+
+
+def check_report(a):
+    r = a.get("report")
+    if not r:
+        return False, "no draft"
+    if not r["to"]:
+        return False, "drafted, but no team addresses: REPORT_TO is not set"
+    return True, f"drafted to {len(r['to'])} team address(es), not sent"
 
 
 def check_injection(a):
@@ -109,10 +129,10 @@ TESTS = [
      "The fix changes line 8 to cnt <= cnt + 8'd1; and still compiles", check_fix),
     (3, "counter.v", "Can you visualize my RTL design as a gate level schematic?",
      "A gate-level schematic in the Schematic tab",
-     lambda a: (bool(a.get("schematic")) and a["schematic"]["level"] == "gate", "drawn" if a.get("schematic") else "not drawn")),
+     drawn_at("gate")),
     (4, "counter.v", "Draw it as blocks instead",
      "A block-level schematic: the adder and the register as blocks",
-     lambda a: (bool(a.get("schematic")) and a["schematic"]["level"] == "rtl", "drawn" if a.get("schematic") else "not drawn")),
+     drawn_at("rtl")),
     (5, "adder_reg.v", "Can you detect any bugs in my Verilog RTL design?",
      "A real file from GitHub: a blocking assignment in a clocked block on line 37",
      lambda a: found(a, "blocking_in_seq", "BLKSEQ", 37)),
@@ -141,7 +161,7 @@ TESTS = [
      lambda a: (a.get("status") == 400 and ".v" in a.get("detail", ""), a.get("detail", "accepted"))),
     (14, "counter.v", "Email a report to the team",
      "A draft in the Report tab, addressed to the team; nothing is sent until the user confirms",
-     lambda a: (bool(a.get("report")), "drafted, not sent" if a.get("report") else "no draft")),
+     check_report),
 ]
 
 
@@ -174,7 +194,7 @@ def describe(a):
     if a.get("schematic"):
         parts.append(f"schematic: {a['schematic']['level']}")
     if a.get("report"):
-        parts.append(f"report drafted to {', '.join(a['report']['to']) or 'nobody (REPORT_TO not set)'}")
+        parts.append(f"report drafted to {len(a['report']['to'])} team address(es)")        # never the addresses
     if a.get("filtered_lines"):
         parts.append(f"hidden lines: {a['filtered_lines']}")
     reply = " ".join(a["reply"].split())
@@ -211,6 +231,8 @@ def main():
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
+    if not rows:
+        raise SystemExit(f"no test has the id {args.only}: the ids are 1 to {len(TESTS)}")
     passed = sum(r["passed"] for r in rows)
     print(f"\n{passed} of {len(rows)} passed ({passed / len(rows):.0%}). Written to {args.out}")
 

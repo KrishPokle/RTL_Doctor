@@ -296,7 +296,7 @@ function reportText(summary) {
 }
 
 function showReport(report) {
-  state.reportTo = report.to;
+  lockReport(false);
   $("report-to").replaceChildren(...report.to.map((address) => {
     const option = el("option", "", address);
     option.value = address;
@@ -315,11 +315,23 @@ function showReport(report) {
   $("report-body").hidden = false;
 }
 
+function lockReport(locked) {
+  for (const id of ["report-to", "report-subject", "report-text"]) $(id).disabled = locked;
+}
+
 function askToSend() {
-  // the Send step: a person has to confirm, by name of the recipient, before anything leaves
-  $("report-question").textContent = `Send this report to ${$("report-to").value}?`;
+  // the Send step: a person confirms the recipient by name; that recipient, and nothing edited after, is what goes
+  state.reportTo = $("report-to").value;
+  $("report-question").textContent = `Send this report to ${state.reportTo}?`;
+  lockReport(true);
   $("report-send").hidden = true;
   $("report-confirm").hidden = false;
+}
+
+function cancelSend() {
+  lockReport(false);
+  $("report-confirm").hidden = true;
+  $("report-send").hidden = false;
 }
 
 async function sendReport() {
@@ -331,7 +343,7 @@ async function sendReport() {
     const response = await fetch("api/report", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ to: $("report-to").value, subject: $("report-subject").value, body: $("report-text").value, confirmed: true }),
+      body: JSON.stringify({ to: state.reportTo, subject: $("report-subject").value, body: $("report-text").value, confirmed: true }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(describeError(data.detail));
@@ -343,8 +355,7 @@ async function sendReport() {
     status.textContent = error.message || "The report was not sent.";
   }
   $("report-yes").disabled = false;
-  $("report-confirm").hidden = true;
-  $("report-send").hidden = false;
+  cancelSend();
 }
 
 function repairedName() {
@@ -382,10 +393,7 @@ $("use-repair").addEventListener("click", () => {
 });
 $("report-send").addEventListener("click", askToSend);
 $("report-yes").addEventListener("click", sendReport);
-$("report-no").addEventListener("click", () => {
-  $("report-confirm").hidden = true;
-  $("report-send").hidden = false;
-});
+$("report-no").addEventListener("click", cancelSend);
 $("download-repair").addEventListener("click", () => {
   const link = el("a");
   link.href = URL.createObjectURL(new Blob([state.repair.patched], { type: "text/plain" }));

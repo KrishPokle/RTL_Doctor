@@ -11,7 +11,10 @@ import argparse
 from pathlib import Path
 from typing import Literal
 
+import os
+
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,6 +26,9 @@ MAX_MESSAGES = 40               # turns of conversation sent along with a questi
 MAX_MESSAGE_CHARS = 4000
 
 app = FastAPI(title="RTL Doctor")
+# only requests addressed to this machine: another web site cannot reach the API by rebinding its own name to it
+HOSTS = [h.strip() for h in os.environ.get("PORTAL_HOSTS", "127.0.0.1,localhost,testserver").split(",") if h.strip()]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
 
 
 class Message(BaseModel):

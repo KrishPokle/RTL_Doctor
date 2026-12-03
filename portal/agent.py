@@ -195,7 +195,8 @@ def run_tool(name, arguments, file, out):
             return {"error": "the summary is empty"}
         subject = args.get("subject") if isinstance(args.get("subject"), str) else None
         out["report"] = report.draft(file["name"], summary, subject)
-        return {"drafted": True, "to": out["report"]["to"],
+        # the model needs no addresses: it gets how many, and the page shows them to the user
+        return {"drafted": True, "team_addresses": len(out["report"]["to"]),
                 "note": "The draft is in the Report tab. Only the user can send it, after reading it."}
 
     return {"error": f"there is no tool named {name}"}

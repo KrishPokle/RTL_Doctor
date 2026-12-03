@@ -11,7 +11,7 @@ confirmation, and then goes through POST /api/report, which sends
 Settings come from the environment or `.env`, never from code:
 
     REPORT_TO=you@tamu.edu,teammate@tamu.edu
-    SMTP_USER=rtldoctor@gmail.com
+    SMTP_USER=the-sending-account@gmail.com
     SMTP_PASSWORD=...               a Gmail app password (Google account > Security > App passwords)
     SMTP_HOST=smtp.gmail.com        the default
     SMTP_PORT=465                   the default: SSL. 587 uses STARTTLS.
@@ -67,9 +67,10 @@ def send(to, subject, body):
     allowed = {address.lower(): address for address in team()}
     if not allowed:
         raise ReportError("no team addresses are set: put REPORT_TO in .env")
-    address = allowed.get(parseaddr(to.strip())[1].lower())
+    # one address and nothing else: a list or a header smuggled in is refused, whatever the Python version's parser does
+    address = None if re.search(r"[,;\r\n\x00]", to) else allowed.get(parseaddr(to.strip())[1].lower())
     if address is None:
-        raise ReportError(f"reports go only to the team ({', '.join(allowed.values())})")
+        raise ReportError("reports go only to the team: the addresses in REPORT_TO")
     user, password = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASSWORD", "")
     if not (user and password):
         raise ReportError("email is not set up: put SMTP_USER and SMTP_PASSWORD in .env")
@@ -84,7 +85,11 @@ def send(to, subject, body):
     message["To"] = address
     message["Subject"] = subject
     message.set_content(body)
-    host, port = os.environ.get("SMTP_HOST", "smtp.gmail.com"), int(os.environ.get("SMTP_PORT", "465"))
+    host = os.environ.get("SMTP_HOST") or "smtp.gmail.com"
+    try:
+        port = int(os.environ.get("SMTP_PORT") or 465)
+    except ValueError:
+        raise ReportError("SMTP_PORT must be a number, such as 465") from None
     context = ssl.create_default_context()
     try:
         if port == 587:
