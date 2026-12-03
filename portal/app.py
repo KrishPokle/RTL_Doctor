@@ -11,11 +11,14 @@ import argparse
 from pathlib import Path
 from typing import Literal
 
+import os
+
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from portal import agent
+from portal import agent, llm, report
 from portal.guardrails import FILE_TYPES, MAX_FILE_BYTES, check_file, filter_injection
 from portal.llm import LLMError, get_llm
 
@@ -23,6 +26,9 @@ MAX_MESSAGES = 40               # turns of conversation sent along with a questi
 MAX_MESSAGE_CHARS = 4000
 
 app = FastAPI(title="RTL Doctor")
+# only requests addressed to this machine: another web site cannot reach the API by rebinding its own name to it
+HOSTS = [h.strip() for h in os.environ.get("PORTAL_HOSTS", "127.0.0.1,localhost,testserver").split(",") if h.strip()]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
 
 
 class Message(BaseModel):
@@ -40,10 +46,18 @@ class ChatRequest(BaseModel):
     file: SourceFile | None = None
 
 
+class ReportRequest(BaseModel):
+    to: str = Field(max_length=320)
+    subject: str = Field(max_length=2 * report.MAX_SUBJECT_CHARS)
+    body: str = Field(max_length=report.MAX_BODY_CHARS)
+    confirmed: bool = False
+
+
 @app.get("/api/status")
 def status():
     """What the page needs to know before the first question."""
-    return {"model": get_llm().name, "file_types": FILE_TYPES, "max_file_bytes": MAX_FILE_BYTES}
+    return {"model": get_llm().name, "file_types": FILE_TYPES, "max_file_bytes": MAX_FILE_BYTES,
+            "report_to": report.team(), "can_send": report.can_send()}
 
 
 @app.post("/api/file")
@@ -68,6 +82,19 @@ def chat(request: ChatRequest):
                             request.file.model_dump() if request.file else None, get_llm())
     except LLMError as e:
         raise HTTPException(502, f"The language model did not answer: {e}.") from e
+
+
+@app.post("/api/report")
+def send_report(request: ReportRequest):
+    """Send the report the user read and confirmed. The chat model has no way to call this."""
+    if not request.confirmed:
+        raise HTTPException(400, "Confirm the report before it is sent.")
+    llm.load_env()                  # the email settings, from .env
+    try:
+        to = report.send(request.to, request.subject, request.body)
+    except report.ReportError as e:
+        raise HTTPException(400, f"The report was not sent: {e}.") from e
+    return {"sent": True, "to": to}
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="page")

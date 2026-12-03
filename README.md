@@ -20,6 +20,26 @@ The dataset is **not** in the repo. `make_dataset.py` rebuilds it, and its fixed
 
 Verilog tools (iverilog, Yosys, Verilator) come from the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build). On Ubuntu, `sudo apt install iverilog yosys verilator` covers the repair model and the linter. The schematic also needs [netlistsvg](https://github.com/nturley/netlistsvg): `npm install -g netlistsvg` (it runs on Node.js).
 
+## Run the final submission
+
+Everything runs on your own computer. Steps 1 to 4 once, then the notebook from top to bottom.
+
+1. **Packages.** Python 3.11 or newer, then `pip install -r requirements.txt` (PyTorch first, with the command from [pytorch.org](https://pytorch.org)). The tools are not Python packages: Icarus Verilog, Yosys and Verilator from the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (Ubuntu: `sudo apt install iverilog yosys verilator`), and netlistsvg with Node.js: `npm install -g netlistsvg`.
+2. **Keys.** Copy `.env.example` to `.env` and fill it in. Never put a key in code, a notebook or a screenshot. Every setting can also be an environment variable; in Colab, add them under Secrets (the key icon) and the notebook reads them from there.
+
+   | Setting | What it is |
+   |---|---|
+   | `LLM_BASE_URL`, `LLM_MODEL` | The chat model: `https://chat-api.tamu.ai/api` and `protected.Claude-Opus-5` |
+   | `LLM_API_KEY` | Your TAMU AI API key |
+   | `REPORT_TO` | The team's addresses, comma-separated: the only ones a report may go to |
+   | `SMTP_USER`, `SMTP_PASSWORD` | The account that sends the report and its Gmail app password |
+
+3. **Model weights.** Not in the repo (too big). Put the bug detector's `detector.pt` and `run_config.json` in `checkpoints/detect/`, and the repair adapter in `checkpoints/repair/`, or train them: `python -m detect.train`, `python -m repair.train`.
+4. **Data and scores.** `python make_dataset.py`, then `python -m detect.evaluate` and `python -m repair.evaluate` (the repair evaluation takes a while on a CPU). The notebook reads their results from `outputs/`.
+5. **The notebook.** Open `project_final.ipynb` from the repo root and run all cells. It ends by starting the portal at http://127.0.0.1:8000. The portal answers only requests addressed to `127.0.0.1` or `localhost`; to open it through another name, such as Colab's proxy, add that host name to `PORTAL_HOSTS` (comma-separated) in the environment. `python -m portal.app` starts it on its own, and `python -m portal.evaluate` runs the evaluation without the notebook.
+
+To hand in the code as a .zip: `git archive --format=zip -o rtl_doctor.zip HEAD`. It holds only files in git, so no `.env`, data or weights.
+
 ## Files
 
 | File | What it is |
@@ -39,6 +59,10 @@ Verilog tools (iverilog, Yosys, Verilator) come from the [OSS CAD Suite](https:/
 | `portal/agent.py` | One chat turn: system prompt, the tools the model may call, the loop that runs them |
 | `portal/llm.py` | The chat model: any OpenAI-compatible API, or a built-in stand-in |
 | `portal/guardrails.py` | Input guardrails: which files are accepted, the prompt-injection filter, the topic check |
+| `portal/report.py` | The report email: the draft, and sending it to the team after the user confirms |
+| `portal/evaluate.py` | The agent's evaluation: our test questions, expected vs. actual, written to `outputs/agent_eval.csv` |
+| `examples/` | The Verilog files the evaluation asks about: one bug each, one clean, one with a planted instruction, and a file that is not Verilog |
+| `project_final.ipynb` | The final notebook: data, both models, the evaluation, guardrails, the report email, and the portal |
 | `portal/static/` | The page: chat on the left, dashboard on the right |
 | `tests/` | `python -m pytest tests` |
 | `docs/Project_M1_Proposal.pdf` | The M1 project proposal: models, tools, portal, guardrails, Nov 20 targets |
@@ -162,6 +186,7 @@ Choose a `.v` or `.sv` file (up to 100 kB) and ask about it. The chat runs the t
 | Can you detect any bugs in my design? | `detect_bugs` (the CodeT5+ detector) and `lint_rtl` (Verilator) | Findings: the detector's confidence for each bug type, flagged source lines, findings by check |
 | Can you visualize it as a gate-level schematic? | `render_schematic` | Schematic |
 | Can you fix the bug? | `repair_rtl` | Repair: the change, with buttons to use or download the repaired file |
+| Email a report to the team | `draft_report` | Report: the draft, which the user edits, sends and confirms |
 
 **The chat model.** Copy `.env.example` to `.env` and set `LLM_BASE_URL` (an OpenAI-compatible API, up to and including `/v1`), `LLM_API_KEY` and `LLM_MODEL`. The model must support tool calling. With no `LLM_BASE_URL` a stand-in answers: it picks the tools from keywords in the question and reports what they returned, so the portal runs end to end without a key, but it cannot explain anything.
 
@@ -180,7 +205,8 @@ The tools always run on the uploaded file: the model cannot pass them other code
 | Prompt-injection filter | `guardrails.filter_injection` | Comments and strings that read like instructions to the assistant are replaced in the copy the chat model reads, and the page says which lines. The tools still run on the file as uploaded. |
 | Sandbox and timeout on tool runs | `rtl_tools.py` | Every run gets a timeout and its own empty folder, eight folders deep, so a relative path (`../../x.v`) cannot leave it. This is not operating-system isolation: run the portal in a container if strangers can reach it. |
 | Never show a fix that does not compile | `repair.prompt.usable_patch` | See Repair model. |
-| User confirms before an email is sent | not built | There is no email step yet. |
+| User confirms before an email is sent | `portal/report.py`, `POST /api/report` | The chat model can only draft (`draft_report`). Sending takes Send, then "Yes, send it", and the server refuses a request that is not confirmed. |
+| Reports go only to the team (course rule) | `report.send` | The server sends only to the addresses in `REPORT_TO`, whatever the page or the model asks for. |
 
 The three input rules are fixed patterns, so rephrasing can get past them; the model's own instructions are the second layer. On the 3,000 dataset modules, `check_file` refuses 11 (all name an absolute path) and the injection filter flags none.
 

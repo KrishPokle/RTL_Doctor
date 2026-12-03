@@ -27,6 +27,7 @@
         <button class="btn btn-silk" type="button">Check this design for bugs</button>
         <button class="btn btn-silk" type="button">Draw the gate-level schematic</button>
         <button class="btn btn-silk" type="button">Fix the bug</button>
+        <button class="btn btn-silk" type="button">Email a report to the team</button>
       </div>
 
       <form id="composer" class="composer">
@@ -41,6 +42,7 @@
         <button role="tab" id="tab-findings" aria-controls="panel-findings" aria-selected="true">Findings <span id="findings-count" class="count" hidden></span></button>
         <button role="tab" id="tab-schematic" aria-controls="panel-schematic" aria-selected="false">Schematic</button>
         <button role="tab" id="tab-repair" aria-controls="panel-repair" aria-selected="false">Repair</button>
+        <button role="tab" id="tab-report" aria-controls="panel-report" aria-selected="false">Report</button>
       </div>
 
       <div id="panel-findings" class="panel" role="tabpanel" aria-labelledby="tab-findings">
@@ -87,6 +89,28 @@
             </span>
           </div>
           <pre id="diff" class="diff"></pre>
+        </div>
+      </div>
+
+      <div id="panel-report" class="panel" role="tabpanel" aria-labelledby="tab-report" hidden>
+        <p id="report-empty" class="empty">No report yet. Ask the chat to email a report of what it found.</p>
+        <div id="report-body" class="report" hidden>
+          <p class="report-note">A draft. Nothing is sent until you press Send and confirm. Reports go only to the team.</p>
+          <label for="report-to">To</label>
+          <select id="report-to"></select>
+          <label for="report-subject">Subject</label>
+          <input id="report-subject" type="text" maxlength="150">
+          <label for="report-text">Message</label>
+          <textarea id="report-text" rows="16" maxlength="20000"></textarea>
+          <div class="report-actions">
+            <button id="report-send" class="btn btn-gold" type="button">Send</button>
+            <span id="report-confirm" class="report-confirm" hidden>
+              <span id="report-question"></span>
+              <button id="report-yes" class="btn btn-gold" type="button">Yes, send it</button>
+              <button id="report-no" class="btn btn-ink" type="button">Cancel</button>
+            </span>
+          </div>
+          <p id="report-status" class="report-status" aria-live="polite"></p>
         </div>
       </div>
     </section>

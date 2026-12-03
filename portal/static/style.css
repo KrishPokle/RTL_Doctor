@@ -129,6 +129,18 @@ button, textarea { font: inherit; color: inherit; }
 .chart .bar.model.top { background: var(--mask); }
 .summary-head { margin: 0 0 6px; font: 600 15px/1.2 var(--label); color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.04em; }
 .ran code { font: 400 12px var(--code); }
+.report { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding: 18px 22px; max-width: 900px; }
+.report label { font: 600 14px var(--label); color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 6px; }
+.report input, .report select, .report textarea {
+  font: 400 14px/1.45 var(--ui); padding: 7px 9px; border: 1px solid var(--sheet-edge); border-radius: 3px; background: var(--sheet);
+}
+.report textarea { font-family: var(--code); font-size: 13px; resize: vertical; min-height: 220px; }
+.report-note { margin: 0 0 4px; padding: 8px 12px; border-left: 3px solid var(--gold); background: var(--warn-tint); }
+.report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.report-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; }
+.report-status { margin: 4px 0 0; font-weight: 500; }
+.report-status.error { color: var(--error); }
+.report-status.sent { color: var(--mask); }
 .finding-list { list-style: none; margin: 0; padding: 0; }
 .finding-list button {
   display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--sheet-edge);
