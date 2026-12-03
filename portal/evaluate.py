@@ -226,13 +226,13 @@ def main():
 
     print(f"Chat model: {get_llm().name or 'stand-in (no LLM_BASE_URL in .env)'}\n")
     rows = run(args.only)
+    if not rows:                                    # before writing: an existing table is left as it is
+        raise SystemExit(f"no test has the id {args.only}: the ids are 1 to {len(TESTS)}")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
-    if not rows:
-        raise SystemExit(f"no test has the id {args.only}: the ids are 1 to {len(TESTS)}")
     passed = sum(r["passed"] for r in rows)
     print(f"\n{passed} of {len(rows)} passed ({passed / len(rows):.0%}). Written to {args.out}")
 

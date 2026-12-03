@@ -5,9 +5,11 @@ Tests for the report email: the chat model drafts it, a person sends it, and it 
 
 Skipped without fastapi. No test opens a network connection: smtplib's
 SMTP_SSL and SMTP are replaced by a fake that records what would have gone
-to the mail server. The addresses and the password are made up.
+to the mail server. The addresses and the password are made up. The test
+that reads the linter's findings in a draft also needs verilator.
 """
 import json
+import shutil
 import smtplib
 
 import pytest
@@ -19,12 +21,23 @@ from portal import agent, guardrails, llm, report   # noqa: E402
 from portal.app import app                     # noqa: E402
 
 client = TestClient(app)
+needs_lint = pytest.mark.skipif(not shutil.which("verilator"), reason="needs verilator")
 
 TEAM = "Alice <alice@example.com>, bob@example.com"
 SENDER = "rtldoctor@example.com"
 PASSWORD = "made-up-app-password"
 MODULE = "module m (input a, output y);\n  assign y = a;\nendmodule\n"
 BODY = "Line 7 uses a blocking assignment in a clocked block. The repair model changed it to <=."
+BUGGY = """module counter (
+  input clk, input rst_n, input en,
+  output reg [7:0] cnt
+);
+  always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) cnt <= 8'd0;
+    else if (en) cnt = cnt + 8'd1;
+  end
+endmodule
+"""                                             # tests/test_portal.py's counter: a blocking assignment on line 7
 
 
 class MailServer:
@@ -89,8 +102,22 @@ def mail(monkeypatch):
     return server
 
 
+@pytest.fixture
+def no_models(monkeypatch, tmp_path):
+    """No trained detector or repair model, whatever the developer's checkpoints/ holds."""
+    monkeypatch.setattr(agent, "DETECTOR", tmp_path / "no_detector")
+    monkeypatch.setattr(agent, "ADAPTER", tmp_path / "no_adapter")
+
+
 def send(to="alice@example.com", subject="RTL Doctor report: m.v", body=BODY, **extra):
     return client.post("/api/report", json={"to": to, "subject": subject, "body": body, "confirmed": True, **extra})
+
+
+def chat(question, code=BUGGY):
+    response = client.post("/api/chat", json={"messages": [{"role": "user", "content": question}],
+                                              "file": {"name": "counter.v", "code": code}})
+    assert response.status_code == 200
+    return response.json()
 
 
 # ------------------------------------------------------------------ the team
@@ -115,7 +142,9 @@ def test_draft_report_opens_a_draft_to_the_team_without_sending_it(mail):
     out = {}
     result = agent.run_tool("draft_report", json.dumps({"summary": "  Line 2 is fine.  "}),
                             {"name": "c.v", "code": MODULE}, out)
-    assert result["drafted"] is True and result["to"] == ["alice@example.com", "bob@example.com"]
+    # the chat model learns how many team addresses there are, never which: only the page shows them
+    assert result["drafted"] is True and result["team_addresses"] == 2 and "to" not in result
+    assert "@" not in json.dumps(result)
     assert out["report"] == {"to": ["alice@example.com", "bob@example.com"], "subject": "RTL Doctor report: c.v",
                              "summary": "Line 2 is fine.", "can_send": True}
     assert mail.connections == []
@@ -147,13 +176,55 @@ def test_asked_for_an_email_the_stand_in_drafts_one_and_nothing_is_sent(mail):
 
 # ------------------------------------------------------------------ the topic guardrail
 @pytest.mark.parametrize("context", [True, False])
-def test_asking_for_a_report_email_is_on_topic(context):
-    assert guardrails.on_topic("Email a report to my team", context=context) is True
-    assert guardrails.on_topic("Can you e-mail this to Bob?", context=context) is True
+def test_asking_for_a_report_email_is_on_topic_only_with_a_file_or_an_answer_to_report_on(context):
+    assert guardrails.on_topic("Email a report to my team", context=context) is context
+    assert guardrails.on_topic("Can you e-mail this to Bob?", context=context) is context
 
 
 def test_the_weather_is_still_off_topic():
     assert guardrails.on_topic("What is the weather?", context=True) is False
+
+
+@pytest.mark.parametrize("question", ["What is the weather report for College Station today?",
+                                      "Email my landlord about the rent", "Write me a book report on Hamlet"])
+def test_a_report_or_an_email_about_something_else_is_refused_with_no_file(mail, question):
+    assert guardrails.on_topic(question, context=False) is False
+    response = client.post("/api/chat", json={"messages": [{"role": "user", "content": question}]})
+    answer = response.json()
+    assert response.status_code == 200 and answer["reply"] == guardrails.REFUSAL
+    assert answer["tools"] == [] and answer["report"] is None and mail.connections == []
+
+
+# ------------------------------------------------------------------ when the stand-in drafts a report
+@pytest.mark.parametrize("question", ["Email a report to the team", "Draft a report email", "Send the report"])
+def test_the_stand_in_takes_these_as_asking_for_a_report(question):
+    assert llm.WANTS_REPORT.search(question)
+
+
+@pytest.mark.parametrize("question", ["Why is the BLKSEQ warning reported on line 8?", "Fix the bug and report back"])
+def test_the_stand_in_does_not_take_reported_or_report_back_as_asking_for_a_report(question):
+    assert not llm.WANTS_REPORT.search(question)
+
+
+def test_fix_the_bug_and_report_back_goes_for_a_fix_and_drafts_no_report(mail, no_models):
+    answer = chat("Fix the bug and report back")
+    assert answer["tools"][:2] == ["detect_bugs", "lint_rtl"] and "draft_report" not in answer["tools"]
+    assert answer["report"] is None and mail.connections == []
+
+
+def test_check_it_and_email_a_report_runs_the_checks_before_drafting(mail, no_models):
+    answer = chat("Check this design for bugs and email a report")
+    assert answer["tools"] == ["detect_bugs", "lint_rtl", "draft_report"]
+    assert "The bug detector did not run" in answer["report"]["summary"]
+    assert mail.connections == []
+
+
+@needs_lint
+def test_the_drafted_report_says_what_the_linter_found(mail, no_models):
+    answer = chat("Check this design for bugs and email a report")
+    assert (7, "BLKSEQ") in [(f["line"], f["code"]) for f in answer["findings"]]
+    assert "The linter reports" in answer["report"]["summary"] and "BLKSEQ" in answer["report"]["summary"]
+    assert mail.connections == []
 
 
 # ------------------------------------------------------------------ sending: only after the user confirms, only to the team
@@ -170,7 +241,37 @@ def test_a_report_that_was_not_confirmed_is_not_sent(mail, confirmation):
 def test_a_report_goes_only_to_the_team(mail, to):
     response = send(to=to)
     assert response.status_code == 400 and "reports go only to the team" in response.json()["detail"]
+    assert "@" not in response.json()["detail"]                     # the refusal does not list the team
     assert mail.connections == []
+
+
+@pytest.mark.parametrize("to", ["alice@example.com, eve@evil.example", "alice@example.com; eve@evil.example",
+                                "Alice <alice@example.com>, Bob <bob@example.com>", "alice@example.com,",
+                                "alice@example.com\r\nBcc: eve@evil.example", "alice@example.com\n",
+                                "alice@example.com\r", "alice@example.com\x00"])
+def test_a_list_or_a_line_break_is_refused_whatever_the_address_parser_makes_of_it(mail, monkeypatch, to):
+    # a parser that finds alice in anything, as a lenient Python version's parseaddr might
+    monkeypatch.setattr(report, "parseaddr", lambda text: ("", "alice@example.com"))
+    with pytest.raises(report.ReportError, match="reports go only to the team") as refused:
+        report.send(to, "Report", BODY)
+    assert "@" not in str(refused.value)
+    assert mail.connections == []
+    assert report.send("alice@example.com", "Report", BODY) == "alice@example.com"   # one address alone still goes
+    assert [message["To"] for message in mail.sent] == ["alice@example.com"]
+
+
+def test_a_request_addressed_to_another_host_name_is_refused_and_nothing_is_sent(mail):
+    body = {"to": "alice@example.com", "subject": "Report", "body": BODY, "confirmed": True}
+    response = TestClient(app, base_url="http://attacker.example").post("/api/report", json=body)
+    assert response.status_code == 400 and mail.connections == []
+    assert TestClient(app, base_url="http://127.0.0.1:8000").post("/api/report", json=body).status_code == 200
+    assert len(mail.sent) == 1
+
+
+@pytest.mark.parametrize("base_url", ["http://127.0.0.1:8000", "http://localhost"])
+def test_requests_addressed_to_this_machine_are_answered(base_url):
+    response = TestClient(app, base_url=base_url).get("/api/status")
+    assert response.status_code == 200 and response.json()["can_send"] is True
 
 
 def test_a_confirmed_report_to_the_team_is_sent_over_ssl_from_the_portals_account(mail):
@@ -200,6 +301,22 @@ def test_port_587_starts_tls_before_logging_in(mail, monkeypatch):
     [connection] = mail.connections
     assert connection["kind"] == "STARTTLS" and (connection["host"], connection["port"]) == ("smtp.example.com", 587)
     assert connection["calls"] == ["starttls", "login", "send_message"] and connection["login"] == (SENDER, PASSWORD)
+
+
+def test_an_empty_smtp_host_and_port_mean_the_defaults_over_ssl(mail, monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "")
+    monkeypatch.setenv("SMTP_PORT", "")
+    assert send().status_code == 200
+    [connection] = mail.connections
+    assert connection["kind"] == "SSL" and (connection["host"], connection["port"]) == ("smtp.gmail.com", 465)
+    assert len(mail.sent) == 1
+
+
+def test_an_smtp_port_that_is_not_a_number_is_reported_and_nothing_is_sent(mail, monkeypatch):
+    monkeypatch.setenv("SMTP_PORT", "abc")
+    response = send()
+    assert response.status_code == 400 and "SMTP_PORT" in response.json()["detail"]
+    assert mail.connections == []
 
 
 def test_a_line_break_in_the_subject_cannot_add_a_header(mail):
